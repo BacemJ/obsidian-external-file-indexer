@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { App, TFile, normalizePath } from 'obsidian';
 import { DiscoveredFile } from './scanner';
 
@@ -42,6 +43,7 @@ export function renderFileNoteContent(
 	preservedDiscoverDate?: string
 ): string {
 	const discoverDate = preservedDiscoverDate || file.discoverDate;
+	const externalFileUrl = pathToFileURL(file.fullPath).href;
 
 	const lines = [
 		'---',
@@ -62,6 +64,7 @@ export function renderFileNoteContent(
 		'| Field | Value |',
 		'| :--- | :--- |',
 		`| **Filename** | \`${file.filename}\` |`,
+		`| **External file** | [link to a file](<${externalFileUrl}>) |`,
 		`| **Location inside directory** | \`${file.locationInsideDirectory}\` |`,
 		`| **Chosen directory** | \`${file.chosenDirectory}\` |`,
 		`| **Create date** | ${file.createDate} |`,
