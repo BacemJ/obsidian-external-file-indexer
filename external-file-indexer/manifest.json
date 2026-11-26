@@ -1,0 +1,9 @@
+{
+	"id": "external-file-indexer",
+	"name": "External File Indexer",
+	"version": "1.0.0",
+	"minAppVersion": "1.4.0",
+	"description": "Discover files in chosen external directories and generate a metadata note (dates, size, filetype, and BLAKE hash) for each file.",
+	"author": "Bacem Jarraya",
+	"isDesktopOnly": true
+}

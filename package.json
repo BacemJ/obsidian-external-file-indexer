@@ -1,0 +1,28 @@
+{
+	"name": "obsidian-external-file-indexer",
+	"version": "1.0.0",
+	"description": "Obsidian plugin to discover files in external directories and generate metadata notes with BLAKE hashes.",
+	"main": "external-file-indexer/main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+	},
+	"keywords": [
+		"obsidian",
+		"plugin",
+		"files",
+		"blake3",
+		"indexer"
+	],
+	"license": "MIT",
+	"devDependencies": {
+		"@types/node": "^18.19.0",
+		"esbuild": "^0.28.2",
+		"obsidian": "latest",
+		"tslib": "2.6.2",
+		"typescript": "5.3.3"
+	},
+	"allowScripts": {
+		"esbuild@0.28.2": true
+	}
+}

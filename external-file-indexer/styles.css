@@ -1,0 +1,4 @@
+/* External File Indexer plugin styles */
+.external-file-indexer-settings .setting-item-name {
+	word-break: break-all;
+}
