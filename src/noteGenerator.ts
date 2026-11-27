@@ -104,7 +104,7 @@ function createFileChangeHistoryEntry(
 	};
 }
 
-function renderChangeHistory(history: FileChangeHistoryEntry[]): string[] {
+function renderChangeHistoryFrontmatter(history: FileChangeHistoryEntry[]): string[] {
 	if (history.length === 0) return ['change_history: []'];
 
 	const lines = ['change_history:'];
@@ -120,6 +120,30 @@ function renderChangeHistory(history: FileChangeHistoryEntry[]): string[] {
 		);
 	}
 	return lines;
+}
+
+function escapeMarkdownTableCell(value: string): string {
+	return value
+		.replace(/\\/g, '\\\\')
+		.replace(/\|/g, '\\|')
+		.replace(/\r\n|\r|\n/g, '<br>');
+}
+
+function renderChangeHistoryTable(history: FileChangeHistoryEntry[]): string[] {
+	if (history.length === 0) {
+		return ['## Change history', '', 'No changes detected.'];
+	}
+
+	return [
+		'## Change history',
+		'',
+		'| Change detected at | Previous hash | Previous size (bytes) | Previous modification date | Previous discovery date | Previous creation date | Reason |',
+		'| :--- | :--- | ---: | :--- | :--- | :--- | :--- |',
+		...history.map(
+			(entry) =>
+				`| ${escapeMarkdownTableCell(entry.change_discovered_at)} | ${escapeMarkdownTableCell(entry.blake_hash)} | ${entry.size_bytes} | ${escapeMarkdownTableCell(entry.modification_date)} | ${escapeMarkdownTableCell(entry.discover_date)} | ${escapeMarkdownTableCell(entry.create_date)} | ${escapeMarkdownTableCell(entry.reason)} |`
+		),
+	];
 }
 
 function sanitizeSegment(segment: string): string {
@@ -169,7 +193,7 @@ export function renderFileNoteContent(
 		`size_bytes: ${file.sizeBytes}`,
 		`blake_hash: ${escapeYamlString(file.blakeHash)}`,
 		`full_path: ${escapeYamlString(file.fullPath)}`,
-		...renderChangeHistory(changeHistory),
+		...renderChangeHistoryFrontmatter(changeHistory),
 		'---',
 		'',
 		`# ${file.filename}`,
@@ -187,6 +211,8 @@ export function renderFileNoteContent(
 		`| **Filetype** | \`${file.filetype}\` |`,
 		`| **Size (bytes)** | ${file.sizeBytes} |`,
 		`| **BLAKE3 hash** | \`${file.blakeHash}\` |`,
+		'',
+		...renderChangeHistoryTable(changeHistory),
 		'',
 	];
 
