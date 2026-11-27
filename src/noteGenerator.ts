@@ -7,6 +7,26 @@ export type NoteNamingStrategy = 'relative_path' | 'filename_with_hash';
 
 const DEFAULT_OUTPUT_FOLDER = 'External files indexes';
 
+const OBSIDIAN_EMBED_FILETYPES = new Set([
+	'avif',
+	'bmp',
+	'gif',
+	'jpeg',
+	'jpg',
+	'png',
+	'svg',
+	'webp',
+]);
+
+export function isSupportedObsidianEmbedFiletype(filetype: string): boolean {
+	return OBSIDIAN_EMBED_FILETYPES.has(filetype.trim().toLowerCase());
+}
+
+export function renderExternalFileLink(filetype: string, externalFileUrl: string): string {
+	const link = `[link to a file](<${externalFileUrl}>)`;
+	return isSupportedObsidianEmbedFiletype(filetype) ? `!${link}` : link;
+}
+
 function escapeYamlString(value: string): string {
 	const escaped = value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 	return `"${escaped}"`;
@@ -64,7 +84,7 @@ export function renderFileNoteContent(
 		'| Field | Value |',
 		'| :--- | :--- |',
 		`| **Filename** | \`${file.filename}\` |`,
-		`| **External file** | [link to a file](<${externalFileUrl}>) |`,
+		`| **External file** | ${renderExternalFileLink(file.filetype, externalFileUrl)} |`,
 		`| **Location inside directory** | \`${file.locationInsideDirectory}\` |`,
 		`| **Chosen directory** | \`${file.chosenDirectory}\` |`,
 		`| **Create date** | ${file.createDate} |`,

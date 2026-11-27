@@ -252,8 +252,7 @@ var Blake3Hasher = class {
     let chunks = totalChunks;
     while ((chunks & 1n) === 0n) {
       const left = this.cvStack.pop();
-      if (!left)
-        break;
+      if (!left) break;
       cv = parentCV(left, cv, this.keyWords, this.flags);
       chunks >>= 1n;
     }
@@ -316,11 +315,9 @@ function shouldIgnore(name, ignorePatterns, includeHidden) {
   const lower = name.toLowerCase();
   for (const rawPattern of ignorePatterns) {
     const pattern = rawPattern.trim().toLowerCase();
-    if (!pattern)
-      continue;
+    if (!pattern) continue;
     if (pattern.startsWith("*")) {
-      if (lower.endsWith(pattern.slice(1)))
-        return true;
+      if (lower.endsWith(pattern.slice(1))) return true;
     } else if (lower === pattern) {
       return true;
     }
@@ -343,8 +340,7 @@ async function discoverFilesInDirectories(directories, options) {
   const errors = [];
   for (const rawDir of directories) {
     const chosenDir = rawDir.trim();
-    if (!chosenDir)
-      continue;
+    if (!chosenDir) continue;
     const resolvedRoot = path.resolve(chosenDir);
     try {
       const rootStat = await fs2.promises.stat(resolvedRoot);
@@ -396,7 +392,7 @@ async function discoverFilesInDirectories(directories, options) {
           const discoverDate = (/* @__PURE__ */ new Date()).toISOString();
           files.push({
             filename: entry.name,
-            locationInsideDirectory: toPosixRelative(resolvedRoot, fullPath),
+            locationInsideDirectory: toPosixRelative(resolvedRoot, path.dirname(fullPath)),
             chosenDirectory: resolvedRoot,
             fullPath,
             createDate: createTime.toISOString(),
@@ -420,8 +416,26 @@ async function discoverFilesInDirectories(directories, options) {
 
 // src/noteGenerator.ts
 var path2 = __toESM(require("path"));
+var import_url = require("url");
 var import_obsidian = require("obsidian");
 var DEFAULT_OUTPUT_FOLDER = "External files indexes";
+var OBSIDIAN_EMBED_FILETYPES = /* @__PURE__ */ new Set([
+  "avif",
+  "bmp",
+  "gif",
+  "jpeg",
+  "jpg",
+  "png",
+  "svg",
+  "webp"
+]);
+function isSupportedObsidianEmbedFiletype(filetype) {
+  return OBSIDIAN_EMBED_FILETYPES.has(filetype.trim().toLowerCase());
+}
+function renderExternalFileLink(filetype, externalFileUrl) {
+  const link = `[link to a file](<${externalFileUrl}>)`;
+  return isSupportedObsidianEmbedFiletype(filetype) ? `!${link}` : link;
+}
 function escapeYamlString(value) {
   const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   return `"${escaped}"`;
@@ -437,12 +451,13 @@ function buildTargetNotePath(file, outputFolder, namingStrategy) {
     const safeName = sanitizeSegment(file.filename);
     return (0, import_obsidian.normalizePath)(`${cleanOutput}/${safeName} (${shortHash}).md`);
   }
-  const relParts = file.locationInsideDirectory.split("/").map(sanitizeSegment);
-  const relPath = relParts.join("/");
+  const relParts = file.locationInsideDirectory.split("/").filter(Boolean).map(sanitizeSegment);
+  const relPath = [...relParts, sanitizeSegment(file.filename)].join("/");
   return (0, import_obsidian.normalizePath)(`${cleanOutput}/${rootFolderName}/${relPath}.md`);
 }
 function renderFileNoteContent(file, preservedDiscoverDate) {
   const discoverDate = preservedDiscoverDate || file.discoverDate;
+  const externalFileUrl = (0, import_url.pathToFileURL)(file.fullPath).href;
   const lines = [
     "---",
     `filename: ${escapeYamlString(file.filename)}`,
@@ -462,6 +477,7 @@ function renderFileNoteContent(file, preservedDiscoverDate) {
     "| Field | Value |",
     "| :--- | :--- |",
     `| **Filename** | \`${file.filename}\` |`,
+    `| **External file** | ${renderExternalFileLink(file.filetype, externalFileUrl)} |`,
     `| **Location inside directory** | \`${file.locationInsideDirectory}\` |`,
     `| **Chosen directory** | \`${file.chosenDirectory}\` |`,
     `| **Create date** | ${file.createDate} |`,
@@ -476,8 +492,7 @@ function renderFileNoteContent(file, preservedDiscoverDate) {
 }
 async function ensureFolderExists(app, folderPath) {
   const normalized = (0, import_obsidian.normalizePath)(folderPath);
-  if (!normalized || normalized === ".")
-    return;
+  if (!normalized || normalized === ".") return;
   const parts = normalized.split("/");
   let current = "";
   for (const part of parts) {
@@ -538,8 +553,7 @@ async function pickExternalDirectory() {
     const electron = require("electron");
     const dialog = electron?.remote?.dialog ?? // eslint-disable-next-line @typescript-eslint/no-var-requires
     require("@electron/remote")?.dialog;
-    if (!dialog)
-      return null;
+    if (!dialog) return null;
     const result = await dialog.showOpenDialog({
       properties: ["openDirectory", "multiSelections"]
     });
