@@ -64,6 +64,7 @@ export function renderFileNoteContent(
 ): string {
 	const discoverDate = preservedDiscoverDate || file.discoverDate;
 	const externalFileUrl = pathToFileURL(file.fullPath).href;
+	const externalDirectoryUrl = pathToFileURL(`${path.dirname(file.fullPath)}${path.sep}`).href;
 
 	const lines = [
 		'---',
@@ -85,6 +86,7 @@ export function renderFileNoteContent(
 		'| :--- | :--- |',
 		`| **Filename** | \`${file.filename}\` |`,
 		`| **External file** | ${renderExternalFileLink(file.filetype, externalFileUrl)} |`,
+		`| **Containing directory** | [link to a directory](<${externalDirectoryUrl}>) |`,
 		`| **Location inside directory** | \`${file.locationInsideDirectory}\` |`,
 		`| **Chosen directory** | \`${file.chosenDirectory}\` |`,
 		`| **Create date** | ${file.createDate} |`,

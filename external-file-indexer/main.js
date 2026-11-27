@@ -458,6 +458,7 @@ function buildTargetNotePath(file, outputFolder, namingStrategy) {
 function renderFileNoteContent(file, preservedDiscoverDate) {
   const discoverDate = preservedDiscoverDate || file.discoverDate;
   const externalFileUrl = (0, import_url.pathToFileURL)(file.fullPath).href;
+  const externalDirectoryUrl = (0, import_url.pathToFileURL)(`${path2.dirname(file.fullPath)}${path2.sep}`).href;
   const lines = [
     "---",
     `filename: ${escapeYamlString(file.filename)}`,
@@ -478,6 +479,7 @@ function renderFileNoteContent(file, preservedDiscoverDate) {
     "| :--- | :--- |",
     `| **Filename** | \`${file.filename}\` |`,
     `| **External file** | ${renderExternalFileLink(file.filetype, externalFileUrl)} |`,
+    `| **Containing directory** | [link to a directory](<${externalDirectoryUrl}>) |`,
     `| **Location inside directory** | \`${file.locationInsideDirectory}\` |`,
     `| **Chosen directory** | \`${file.chosenDirectory}\` |`,
     `| **Create date** | ${file.createDate} |`,
