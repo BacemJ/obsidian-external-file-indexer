@@ -440,6 +440,59 @@ function escapeYamlString(value) {
   const escaped = value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   return `"${escaped}"`;
 }
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readChangeHistory(value) {
+  if (value === void 0) return [];
+  if (!Array.isArray(value)) {
+    throw new Error("Cannot preserve file change history: change_history frontmatter must be a list.");
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry) || typeof entry.blake_hash !== "string" || typeof entry.size_bytes !== "number" || typeof entry.modification_date !== "string" || typeof entry.discover_date !== "string" || typeof entry.create_date !== "string" || typeof entry.change_discovered_at !== "string" || typeof entry.reason !== "string") {
+      throw new Error(`Cannot preserve file change history: entry ${index + 1} is invalid.`);
+    }
+    return {
+      blake_hash: entry.blake_hash,
+      size_bytes: entry.size_bytes,
+      modification_date: entry.modification_date,
+      discover_date: entry.discover_date,
+      create_date: entry.create_date,
+      change_discovered_at: entry.change_discovered_at,
+      reason: entry.reason
+    };
+  });
+}
+function createFileChangeHistoryEntry(frontmatter, changeDiscoveredAt) {
+  if (!frontmatter || typeof frontmatter.blake_hash !== "string" || typeof frontmatter.size_bytes !== "number" || typeof frontmatter.modification_date !== "string" || typeof frontmatter.discover_date !== "string" || typeof frontmatter.create_date !== "string") {
+    throw new Error("Cannot preserve file change history: existing note metadata is incomplete.");
+  }
+  return {
+    blake_hash: frontmatter.blake_hash,
+    size_bytes: frontmatter.size_bytes,
+    modification_date: frontmatter.modification_date,
+    discover_date: frontmatter.discover_date,
+    create_date: frontmatter.create_date,
+    change_discovered_at: changeDiscoveredAt,
+    reason: ""
+  };
+}
+function renderChangeHistory(history) {
+  if (history.length === 0) return ["change_history: []"];
+  const lines = ["change_history:"];
+  for (const entry of history) {
+    lines.push(
+      `  - blake_hash: ${escapeYamlString(entry.blake_hash)}`,
+      `    size_bytes: ${entry.size_bytes}`,
+      `    modification_date: ${escapeYamlString(entry.modification_date)}`,
+      `    discover_date: ${escapeYamlString(entry.discover_date)}`,
+      `    create_date: ${escapeYamlString(entry.create_date)}`,
+      `    change_discovered_at: ${escapeYamlString(entry.change_discovered_at)}`,
+      `    reason: ${escapeYamlString(entry.reason)}`
+    );
+  }
+  return lines;
+}
 function sanitizeSegment(segment) {
   return segment.replace(/[\\/:*?"<>|]/g, "_").trim() || "_";
 }
@@ -455,7 +508,7 @@ function buildTargetNotePath(file, outputFolder, namingStrategy) {
   const relPath = [...relParts, sanitizeSegment(file.filename)].join("/");
   return (0, import_obsidian.normalizePath)(`${cleanOutput}/${rootFolderName}/${relPath}.md`);
 }
-function renderFileNoteContent(file, preservedDiscoverDate) {
+function renderFileNoteContent(file, preservedDiscoverDate, changeHistory = []) {
   const discoverDate = preservedDiscoverDate || file.discoverDate;
   const externalFileUrl = (0, import_url.pathToFileURL)(file.fullPath).href;
   const externalDirectoryUrl = (0, import_url.pathToFileURL)(`${path2.dirname(file.fullPath)}${path2.sep}`).href;
@@ -471,6 +524,7 @@ function renderFileNoteContent(file, preservedDiscoverDate) {
     `size_bytes: ${file.sizeBytes}`,
     `blake_hash: ${escapeYamlString(file.blakeHash)}`,
     `full_path: ${escapeYamlString(file.fullPath)}`,
+    ...renderChangeHistory(changeHistory),
     "---",
     "",
     `# ${file.filename}`,
@@ -527,13 +581,22 @@ async function syncDiscoveredFilesToVault(app, files, outputFolder, namingStrate
     const cache = app.metadataCache.getFileCache(existing);
     const existingFrontmatter = cache?.frontmatter;
     const existingDiscoverDate = typeof existingFrontmatter?.discover_date === "string" ? existingFrontmatter.discover_date : void 0;
+    const changeHistory = readChangeHistory(existingFrontmatter?.change_history);
     const sameModDate = existingFrontmatter?.modification_date === file.modificationDate;
     const sameHash = existingFrontmatter?.blake_hash === file.blakeHash;
-    if (sameModDate && sameHash) {
+    const sameSize = existingFrontmatter?.size_bytes === file.sizeBytes;
+    if (sameModDate && sameHash && sameSize) {
       stats.skipped += 1;
       continue;
     }
-    const content = renderFileNoteContent(file, existingDiscoverDate);
+    const previousVersion = createFileChangeHistoryEntry(
+      existingFrontmatter,
+      file.discoverDate
+    );
+    const content = renderFileNoteContent(file, existingDiscoverDate, [
+      ...changeHistory,
+      previousVersion
+    ]);
     await app.vault.modify(existing, content);
     stats.updated += 1;
   }
