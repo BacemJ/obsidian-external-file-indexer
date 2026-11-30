@@ -37,6 +37,10 @@ the last indexed metadata without adding a duplicate metadata-change entry.
    npm install
    npm run build
    ```
-2. Copy `manifest.json`, `main.js`, and `styles.css` into your vault's `.obsidian/plugins/external-file-indexer/` directory.
+2. Copy `manifest.json`, `main.js`, `mupdf-runtime.mjs`, `mupdf-wasm.wasm`, and `styles.css` into your vault's `.obsidian/plugins/external-file-indexer/` directory.
 3. Reload Obsidian, enable **External File Indexer** under **Settings → Community plugins**, and add your external directories in the plugin's settings tab.
 4. Click the **Discover external files** ribbon icon or run **External File Indexer: Discover external files and prepare notes** from the Command Palette.
+
+The PDF raster analyzer uses MuPDF.js, which is distributed under AGPL-3.0-or-later
+or a commercial license. Review its licensing requirements before distributing
+the bundled plugin.

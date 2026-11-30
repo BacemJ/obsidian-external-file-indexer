@@ -11,10 +11,29 @@ if you want to view the source, please visit the github repository of this plugi
 
 const prod = process.argv[2] === "production";
 const outdir = "external-file-indexer";
+const externalBuiltins = [
+	...builtinModules,
+	...builtinModules.map((m) => `node:${m}`),
+];
 
 await mkdir(outdir, { recursive: true });
 await copyFile("manifest.json", `${outdir}/manifest.json`);
 await copyFile("styles.css", `${outdir}/styles.css`);
+await copyFile(
+	"node_modules/mupdf/dist/mupdf-wasm.wasm",
+	`${outdir}/mupdf-wasm.wasm`
+);
+
+await esbuild.build({
+	entryPoints: ["src/PDF/mupdf-runtime.mts"],
+	bundle: true,
+	external: externalBuiltins,
+	format: "esm",
+	platform: "node",
+	target: "es2022",
+	logLevel: "info",
+	outfile: `${outdir}/mupdf-runtime.mjs`,
+});
 
 const context = await esbuild.context({
 	banner: {
@@ -36,14 +55,17 @@ const context = await esbuild.context({
 		"@lezer/common",
 		"@lezer/highlight",
 		"@lezer/lr",
-		...builtinModules,
-		...builtinModules.map((m) => `node:${m}`),
+		"./mupdf-runtime.mjs",
+		...externalBuiltins,
 	],
 	format: "cjs",
 	target: "es2020",
 	logLevel: "info",
 	sourcemap: prod ? false : "inline",
 	treeShaking: true,
+	supported: {
+		"dynamic-import": true,
+	},
 	outfile: `${outdir}/main.js`,
 });
 
