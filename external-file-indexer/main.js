@@ -295,14 +295,14 @@ var Blake3Hasher = class {
   }
 };
 async function computeBlake3Hash(filePath) {
-  return new Promise((resolve2, reject) => {
+  return new Promise((resolve3, reject) => {
     const stream = fs.createReadStream(filePath, { highWaterMark: 64 * 1024 });
     const hasher = new Blake3Hasher();
     stream.on("data", (chunk) => {
       const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       hasher.update(buf);
     });
-    stream.on("end", () => resolve2(hasher.digestHex(32)));
+    stream.on("end", () => resolve3(hasher.digestHex(32)));
     stream.on("error", (err) => reject(err));
   });
 }
@@ -338,9 +338,11 @@ function toPosixRelative(rootDir, fullPath) {
 async function discoverFilesInDirectories(directories, options) {
   const files = [];
   const errors = [];
+  const completedDirectories = [];
   for (const rawDir of directories) {
     const chosenDir = rawDir.trim();
     if (!chosenDir) continue;
+    const errorCountBeforeScan = errors.length;
     const resolvedRoot = path.resolve(chosenDir);
     try {
       const rootStat = await fs2.promises.stat(resolvedRoot);
@@ -410,11 +412,15 @@ async function discoverFilesInDirectories(directories, options) {
         }
       }
     }
+    if (errors.length === errorCountBeforeScan) {
+      completedDirectories.push(resolvedRoot);
+    }
   }
-  return { files, errors };
+  return { files, errors, completedDirectories };
 }
 
 // src/noteGenerator.ts
+var import_crypto = require("crypto");
 var path2 = __toESM(require("path"));
 var import_url = require("url");
 var import_obsidian = require("obsidian");
@@ -554,22 +560,24 @@ function haveChangeHistoryReasonsChanged(before, after) {
 function sanitizeSegment(segment) {
   return segment.replace(/[\\/:*?"<>|]/g, "_").trim() || "_";
 }
-function buildTargetNotePath(file, outputFolder, namingStrategy) {
+function buildTargetNotePath(file, outputFolder, namingStrategy, disambiguator) {
   const cleanOutput = (0, import_obsidian.normalizePath)(outputFolder.trim() || DEFAULT_OUTPUT_FOLDER);
   const rootFolderName = sanitizeSegment(path2.basename(file.chosenDirectory) || "root");
+  const safeFilename = sanitizeSegment(file.filename);
+  const filenameSuffix = disambiguator ? ` [${disambiguator}]` : "";
   if (namingStrategy === "filename_with_hash") {
     const shortHash = file.blakeHash.slice(0, 8);
-    const safeName = sanitizeSegment(file.filename);
-    return (0, import_obsidian.normalizePath)(`${cleanOutput}/${safeName} (${shortHash}).md`);
+    return (0, import_obsidian.normalizePath)(`${cleanOutput}/${safeFilename} (${shortHash})${filenameSuffix}.md`);
   }
   const relParts = file.locationInsideDirectory.split("/").filter(Boolean).map(sanitizeSegment);
-  const relPath = [...relParts, sanitizeSegment(file.filename)].join("/");
+  const relPath = [...relParts, `${safeFilename}${filenameSuffix}`].join("/");
   return (0, import_obsidian.normalizePath)(`${cleanOutput}/${rootFolderName}/${relPath}.md`);
 }
-function renderFileNoteContent(file, preservedDiscoverDate, changeHistory = []) {
+function renderFileNoteContent(file, preservedDiscoverDate, changeHistory = [], duplicateNotePaths = []) {
   const discoverDate = preservedDiscoverDate || file.discoverDate;
   const externalFileUrl = (0, import_url.pathToFileURL)(file.fullPath).href;
   const externalDirectoryUrl = (0, import_url.pathToFileURL)(`${path2.dirname(file.fullPath)}${path2.sep}`).href;
+  const duplicateNoteLinks = duplicateNotePaths.map(toNoteLink);
   const lines = [
     "---",
     `filename: ${escapeYamlString(file.filename)}`,
@@ -582,6 +590,8 @@ function renderFileNoteContent(file, preservedDiscoverDate, changeHistory = []) 
     `size_bytes: ${file.sizeBytes}`,
     `blake_hash: ${escapeYamlString(file.blakeHash)}`,
     `full_path: ${escapeYamlString(file.fullPath)}`,
+    'file_status: "present"',
+    ...duplicateNoteLinks.length === 0 ? ["duplicate_notes: []"] : ["duplicate_notes:", ...duplicateNoteLinks.map((link) => `  - ${escapeYamlString(link)}`)],
     ...renderChangeHistoryFrontmatter(changeHistory),
     "---",
     "",
@@ -619,55 +629,249 @@ async function ensureFolderExists(app, folderPath) {
     }
   }
 }
-async function syncDiscoveredFilesToVault(app, files, outputFolder, namingStrategy) {
-  const stats = { created: 0, updated: 0, skipped: 0 };
+function canonicalExternalPath(value) {
+  const resolved = path2.resolve(value);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+function canonicalVaultPath(value) {
+  const normalized = (0, import_obsidian.normalizePath)(value);
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+function pathDisambiguator(file, length = 10) {
+  return (0, import_crypto.createHash)("sha256").update(canonicalExternalPath(file.fullPath)).digest("hex").slice(0, length);
+}
+function deduplicateDiscoveredFiles(files) {
+  const uniqueFiles = /* @__PURE__ */ new Map();
   for (const file of files) {
-    const targetPath = buildTargetNotePath(file, outputFolder, namingStrategy);
+    const key = canonicalExternalPath(file.fullPath);
+    if (!uniqueFiles.has(key)) uniqueFiles.set(key, file);
+  }
+  return [...uniqueFiles.values()];
+}
+function createSyncItems(files, outputFolder, namingStrategy) {
+  const items = deduplicateDiscoveredFiles(files).map((file) => ({
+    file,
+    targetPath: buildTargetNotePath(file, outputFolder, namingStrategy)
+  }));
+  const targetGroups = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const key = canonicalVaultPath(item.targetPath);
+    const group = targetGroups.get(key) || [];
+    group.push(item);
+    targetGroups.set(key, group);
+  }
+  for (const group of targetGroups.values()) {
+    if (group.length < 2) continue;
+    for (const item of group) {
+      item.targetPath = buildTargetNotePath(
+        item.file,
+        outputFolder,
+        namingStrategy,
+        pathDisambiguator(item.file)
+      );
+    }
+  }
+  const uniqueTargets = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    const key = canonicalVaultPath(item.targetPath);
+    if (uniqueTargets.has(key)) {
+      throw new Error(`Cannot create a unique note path for ${item.file.fullPath}.`);
+    }
+    uniqueTargets.add(key);
+  }
+  return items;
+}
+function getManagedNotes(app, outputFolder) {
+  const folder = (0, import_obsidian.normalizePath)(outputFolder.trim() || DEFAULT_OUTPUT_FOLDER).replace(/\/+$/, "");
+  const folderPrefix = folder ? `${canonicalVaultPath(folder)}/` : "";
+  const managedNotes = [];
+  for (const file of app.vault.getMarkdownFiles()) {
+    if (folderPrefix && !canonicalVaultPath(file.path).startsWith(folderPrefix)) continue;
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
+    if (!isRecord(frontmatter) || typeof frontmatter.full_path !== "string" || typeof frontmatter.chosen_directory !== "string" || typeof frontmatter.blake_hash !== "string") {
+      continue;
+    }
+    managedNotes.push({
+      file,
+      frontmatter,
+      fullPath: frontmatter.full_path,
+      chosenDirectory: frontmatter.chosen_directory,
+      blakeHash: frontmatter.blake_hash
+    });
+  }
+  return managedNotes;
+}
+function toNoteLink(notePath) {
+  return `[[${notePath.replace(/\.md$/i, "")}]]`;
+}
+function getDuplicateNotePaths(items, item) {
+  return items.filter(
+    (other) => other !== item && other.file.blakeHash === item.file.blakeHash
+  ).map((other) => other.targetPath).sort();
+}
+function hasExpectedDuplicateNotes(frontmatter, expected) {
+  const current = frontmatter.duplicate_notes;
+  return Array.isArray(current) && current.length === expected.length && current.every((value, index) => value === expected[index]);
+}
+async function setManagedNoteState(app, file, status, duplicateNotes, changeHistory) {
+  await app.fileManager.processFrontMatter(file, (frontmatter) => {
+    frontmatter.file_status = status;
+    if (duplicateNotes) frontmatter.duplicate_notes = duplicateNotes;
+    if (changeHistory) frontmatter.change_history = changeHistory;
+  });
+}
+async function syncDiscoveredFilesToVault(app, scanResult, outputFolder, namingStrategy) {
+  const stats = { created: 0, updated: 0, skipped: 0, missing: 0 };
+  const items = createSyncItems(scanResult.files, outputFolder, namingStrategy);
+  const managedNotes = getManagedNotes(app, outputFolder);
+  const currentSourcePaths = new Set(items.map((item) => canonicalExternalPath(item.file.fullPath)));
+  const completedRoots = new Set(
+    scanResult.completedDirectories.map((directory) => canonicalExternalPath(directory))
+  );
+  const notesBySourcePath = /* @__PURE__ */ new Map();
+  const notesByHash = /* @__PURE__ */ new Map();
+  for (const note of managedNotes) {
+    const sourcePathKey = canonicalExternalPath(note.fullPath);
+    const sourcePathGroup = notesBySourcePath.get(sourcePathKey) || [];
+    sourcePathGroup.push(note);
+    notesBySourcePath.set(sourcePathKey, sourcePathGroup);
+    const hashGroup = notesByHash.get(note.blakeHash) || [];
+    hashGroup.push(note);
+    notesByHash.set(note.blakeHash, hashGroup);
+  }
+  const assignedNotes = /* @__PURE__ */ new Set();
+  for (const item of items) {
+    const matches = notesBySourcePath.get(canonicalExternalPath(item.file.fullPath)) || [];
+    const exactMatch = matches.find((note) => !assignedNotes.has(note.file));
+    if (exactMatch) {
+      item.existingNote = exactMatch;
+      assignedNotes.add(exactMatch.file);
+    }
+  }
+  const itemsByHash = /* @__PURE__ */ new Map();
+  for (const item of items) {
+    const hashGroup = itemsByHash.get(item.file.blakeHash) || [];
+    hashGroup.push(item);
+    itemsByHash.set(item.file.blakeHash, hashGroup);
+  }
+  for (const item of items) {
+    if (item.existingNote) continue;
+    const oldHashMatches = notesByHash.get(item.file.blakeHash) || [];
+    const newHashMatches = itemsByHash.get(item.file.blakeHash) || [];
+    if (oldHashMatches.length !== 1 || newHashMatches.length !== 1) continue;
+    const possibleMove = oldHashMatches[0];
+    if (assignedNotes.has(possibleMove.file) || currentSourcePaths.has(canonicalExternalPath(possibleMove.fullPath)) || !completedRoots.has(canonicalExternalPath(possibleMove.chosenDirectory))) {
+      continue;
+    }
+    item.existingNote = possibleMove;
+    assignedNotes.add(possibleMove.file);
+  }
+  for (const item of items) {
+    const occupied = app.vault.getAbstractFileByPath(item.targetPath);
+    if (!occupied || occupied === item.existingNote?.file) continue;
+    item.targetPath = buildTargetNotePath(
+      item.file,
+      outputFolder,
+      namingStrategy,
+      pathDisambiguator(item.file, 64)
+    );
+    const disambiguated = app.vault.getAbstractFileByPath(item.targetPath);
+    if (disambiguated && disambiguated !== item.existingNote?.file) {
+      throw new Error(
+        `Cannot create a unique note path for ${item.file.fullPath}; ${item.targetPath} already exists.`
+      );
+    }
+  }
+  for (const item of items) {
+    const { file } = item;
+    const targetPath = item.targetPath;
     const parentDir = path2.posix.dirname(targetPath);
     if (parentDir && parentDir !== ".") {
       await ensureFolderExists(app, parentDir);
     }
-    const existing = app.vault.getAbstractFileByPath(targetPath);
-    if (!existing) {
-      const content2 = renderFileNoteContent(file);
+    const duplicateNotePaths = getDuplicateNotePaths(items, item);
+    const duplicateNotes = duplicateNotePaths.map(toNoteLink);
+    let existingNote = item.existingNote;
+    if (!existingNote) {
+      const existing = app.vault.getAbstractFileByPath(targetPath);
+      if (existing) {
+        if (!(existing instanceof import_obsidian.TFile)) {
+          throw new Error(`Cannot create a note for ${file.fullPath}: ${targetPath} is not a file.`);
+        }
+        const frontmatter = app.metadataCache.getFileCache(existing)?.frontmatter;
+        if (isRecord(frontmatter) && typeof frontmatter.full_path === "string" && typeof frontmatter.chosen_directory === "string" && typeof frontmatter.blake_hash === "string") {
+          existingNote = {
+            file: existing,
+            frontmatter,
+            fullPath: frontmatter.full_path,
+            chosenDirectory: frontmatter.chosen_directory,
+            blakeHash: frontmatter.blake_hash
+          };
+          assignedNotes.add(existing);
+        }
+      }
+    }
+    if (!existingNote) {
+      const content2 = renderFileNoteContent(file, void 0, [], duplicateNotePaths);
       await app.vault.create(targetPath, content2);
       stats.created += 1;
       continue;
     }
-    if (!(existing instanceof import_obsidian.TFile)) {
-      stats.skipped += 1;
-      continue;
+    const oldNotePath = existingNote.file.path;
+    if (oldNotePath !== targetPath) {
+      await app.fileManager.renameFile(existingNote.file, targetPath);
     }
-    const cache = app.metadataCache.getFileCache(existing);
-    const existingFrontmatter = cache?.frontmatter;
+    const relocatedNote = app.vault.getAbstractFileByPath(targetPath);
+    const existingFile = relocatedNote instanceof import_obsidian.TFile ? relocatedNote : existingNote.file;
+    const existingFrontmatter = existingNote.frontmatter;
     const existingDiscoverDate = typeof existingFrontmatter?.discover_date === "string" ? existingFrontmatter.discover_date : void 0;
     const changeHistory = readChangeHistory(existingFrontmatter?.change_history);
-    const tableReasons = readChangeHistoryTableReasons(await app.vault.cachedRead(existing));
+    const tableReasons = readChangeHistoryTableReasons(await app.vault.cachedRead(existingFile));
     const updatedChangeHistory = applyTableReasons(changeHistory, tableReasons);
     const sameModDate = existingFrontmatter?.modification_date === file.modificationDate;
     const sameHash = existingFrontmatter?.blake_hash === file.blakeHash;
     const sameSize = existingFrontmatter?.size_bytes === file.sizeBytes;
-    if (sameModDate && sameHash && sameSize) {
-      if (haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory)) {
-        await app.fileManager.processFrontMatter(existing, (frontmatter) => {
-          frontmatter.change_history = updatedChangeHistory;
-        });
+    const metadataChanged = !(sameModDate && sameHash && sameSize);
+    const sourcePathChanged = canonicalExternalPath(existingNote.fullPath) !== canonicalExternalPath(file.fullPath);
+    const notePathChanged = oldNotePath !== targetPath;
+    const needsContentRefresh = metadataChanged || sourcePathChanged || notePathChanged;
+    if (!needsContentRefresh) {
+      const reasonsChanged = haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory);
+      const statusChanged = existingFrontmatter.file_status !== "present";
+      const duplicateNotesChanged = !hasExpectedDuplicateNotes(existingFrontmatter, duplicateNotes);
+      if (reasonsChanged || statusChanged || duplicateNotesChanged) {
+        await setManagedNoteState(
+          app,
+          existingFile,
+          "present",
+          duplicateNotes,
+          reasonsChanged ? updatedChangeHistory : void 0
+        );
         stats.updated += 1;
         continue;
       }
       stats.skipped += 1;
       continue;
     }
-    const previousVersion = createFileChangeHistoryEntry(
-      existingFrontmatter,
-      file.discoverDate
-    );
-    const content = renderFileNoteContent(file, existingDiscoverDate, [
+    const historyToRender = metadataChanged ? [
       ...updatedChangeHistory,
-      previousVersion
-    ]);
-    await app.vault.modify(existing, content);
+      createFileChangeHistoryEntry(existingFrontmatter, file.discoverDate)
+    ] : updatedChangeHistory;
+    const content = renderFileNoteContent(
+      file,
+      existingDiscoverDate,
+      historyToRender,
+      duplicateNotePaths
+    );
+    await app.vault.modify(existingFile, content);
     stats.updated += 1;
+  }
+  for (const note of managedNotes) {
+    if (currentSourcePaths.has(canonicalExternalPath(note.fullPath)) || assignedNotes.has(note.file) || !completedRoots.has(canonicalExternalPath(note.chosenDirectory)) || note.frontmatter.file_status === "missing") {
+      continue;
+    }
+    await setManagedNoteState(app, note.file, "missing");
+    stats.missing += 1;
   }
   return stats;
 }
@@ -824,7 +1028,7 @@ var ExternalFileIndexerPlugin = class extends import_obsidian3.Plugin {
     });
     const syncStats = await syncDiscoveredFilesToVault(
       this.app,
-      scanResult.files,
+      scanResult,
       this.settings.outputFolder,
       this.settings.noteNamingStrategy
     );
@@ -833,7 +1037,7 @@ var ExternalFileIndexerPlugin = class extends import_obsidian3.Plugin {
       console.warn("External File Indexer scan errors:", scanResult.errors);
     }
     new import_obsidian3.Notice(
-      `Discovery complete: ${scanResult.files.length} file(s) found \u2014 ${syncStats.created} created, ${syncStats.updated} updated, ${syncStats.skipped} skipped${errorSuffix}.`,
+      `Discovery complete: ${scanResult.files.length} file(s) found \u2014 ${syncStats.created} created, ${syncStats.updated} updated, ${syncStats.skipped} skipped, ${syncStats.missing} marked missing${errorSuffix}.`,
       8e3
     );
   }

@@ -55,7 +55,7 @@ export default class ExternalFileIndexerPlugin extends Plugin {
 
 		const syncStats = await syncDiscoveredFilesToVault(
 			this.app,
-			scanResult.files,
+			scanResult,
 			this.settings.outputFolder,
 			this.settings.noteNamingStrategy
 		);
@@ -67,7 +67,7 @@ export default class ExternalFileIndexerPlugin extends Plugin {
 		}
 
 		new Notice(
-			`Discovery complete: ${scanResult.files.length} file(s) found — ${syncStats.created} created, ${syncStats.updated} updated, ${syncStats.skipped} skipped${errorSuffix}.`,
+			`Discovery complete: ${scanResult.files.length} file(s) found — ${syncStats.created} created, ${syncStats.updated} updated, ${syncStats.skipped} skipped, ${syncStats.missing} marked missing${errorSuffix}.`,
 			8000
 		);
 	}

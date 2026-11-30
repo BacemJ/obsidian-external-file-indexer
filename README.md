@@ -2,7 +2,9 @@
 
 An Obsidian Desktop plugin that scans chosen external directories on your local filesystem and generates a Markdown note in your vault (default folder: `External files indexes`) for every discovered file.
 
-Existing notes are always updated only when a file's `modification_date` or `blake_hash` changes, while preserving the original `discover_date`.
+Discovery updates notes when tracked file metadata changes, while preserving the original `discover_date`. A uniquely matching BLAKE3 hash can identify a moved file within the configured directories; its existing note and change history are retained. Files with identical hashes remain separate notes and link to each other.
+
+Notes for files no longer found are retained and marked missing only when their configured source directory was scanned without errors. A later discovery clears the missing status if the file reappears.
 
 ## Generated Note Fields
 
@@ -20,6 +22,8 @@ Each generated note includes YAML frontmatter and a summary table with:
 | `size_bytes` | File size in bytes |
 | `blake_hash` | Hexadecimal BLAKE3 (256-bit) hash |
 | `change_history` | Previous file metadata, including the editable change reason |
+| `file_status` | `present` or `missing`, based on the latest complete scan |
+| `duplicate_notes` | Links to other indexed files with the same BLAKE3 hash |
 
 Reasons entered in the generated **Change history** table are copied to the
 matching `change_history` frontmatter entry the next time discovery runs.

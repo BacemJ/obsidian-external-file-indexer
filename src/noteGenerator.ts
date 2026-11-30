@@ -1,7 +1,8 @@
+import { createHash } from 'crypto';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import { App, TFile, normalizePath } from 'obsidian';
-import { DiscoveredFile } from './scanner';
+import { DiscoveredFile, ScanResult } from './scanner';
 
 export type NoteNamingStrategy = 'relative_path' | 'filename_with_hash';
 
@@ -212,33 +213,37 @@ function sanitizeSegment(segment: string): string {
 export function buildTargetNotePath(
 	file: DiscoveredFile,
 	outputFolder: string,
-	namingStrategy: NoteNamingStrategy
+	namingStrategy: NoteNamingStrategy,
+	disambiguator?: string
 ): string {
 	const cleanOutput = normalizePath(outputFolder.trim() || DEFAULT_OUTPUT_FOLDER);
 	const rootFolderName = sanitizeSegment(path.basename(file.chosenDirectory) || 'root');
+	const safeFilename = sanitizeSegment(file.filename);
+	const filenameSuffix = disambiguator ? ` [${disambiguator}]` : '';
 
 	if (namingStrategy === 'filename_with_hash') {
 		const shortHash = file.blakeHash.slice(0, 8);
-		const safeName = sanitizeSegment(file.filename);
-		return normalizePath(`${cleanOutput}/${safeName} (${shortHash}).md`);
+		return normalizePath(`${cleanOutput}/${safeFilename} (${shortHash})${filenameSuffix}.md`);
 	}
 
 	const relParts = file.locationInsideDirectory
 		.split('/')
 		.filter(Boolean)
 		.map(sanitizeSegment);
-	const relPath = [...relParts, sanitizeSegment(file.filename)].join('/');
+	const relPath = [...relParts, `${safeFilename}${filenameSuffix}`].join('/');
 	return normalizePath(`${cleanOutput}/${rootFolderName}/${relPath}.md`);
 }
 
 export function renderFileNoteContent(
 	file: DiscoveredFile,
 	preservedDiscoverDate?: string,
-	changeHistory: FileChangeHistoryEntry[] = []
+	changeHistory: FileChangeHistoryEntry[] = [],
+	duplicateNotePaths: string[] = []
 ): string {
 	const discoverDate = preservedDiscoverDate || file.discoverDate;
 	const externalFileUrl = pathToFileURL(file.fullPath).href;
 	const externalDirectoryUrl = pathToFileURL(`${path.dirname(file.fullPath)}${path.sep}`).href;
+	const duplicateNoteLinks = duplicateNotePaths.map(toNoteLink);
 
 	const lines = [
 		'---',
@@ -252,6 +257,10 @@ export function renderFileNoteContent(
 		`size_bytes: ${file.sizeBytes}`,
 		`blake_hash: ${escapeYamlString(file.blakeHash)}`,
 		`full_path: ${escapeYamlString(file.fullPath)}`,
+		'file_status: "present"',
+		...(duplicateNoteLinks.length === 0
+			? ['duplicate_notes: []']
+			: ['duplicate_notes:', ...duplicateNoteLinks.map((link) => `  - ${escapeYamlString(link)}`)]),
 		...renderChangeHistoryFrontmatter(changeHistory),
 		'---',
 		'',
@@ -293,63 +302,320 @@ async function ensureFolderExists(app: App, folderPath: string): Promise<void> {
 	}
 }
 
+function canonicalExternalPath(value: string): string {
+	const resolved = path.resolve(value);
+	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function canonicalVaultPath(value: string): string {
+	const normalized = normalizePath(value);
+	return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function pathDisambiguator(file: DiscoveredFile, length = 10): string {
+	return createHash('sha256')
+		.update(canonicalExternalPath(file.fullPath))
+		.digest('hex')
+		.slice(0, length);
+}
+
+function deduplicateDiscoveredFiles(files: DiscoveredFile[]): DiscoveredFile[] {
+	const uniqueFiles = new Map<string, DiscoveredFile>();
+	for (const file of files) {
+		const key = canonicalExternalPath(file.fullPath);
+		if (!uniqueFiles.has(key)) uniqueFiles.set(key, file);
+	}
+	return [...uniqueFiles.values()];
+}
+
+function createSyncItems(
+	files: DiscoveredFile[],
+	outputFolder: string,
+	namingStrategy: NoteNamingStrategy
+): SyncItem[] {
+	const items = deduplicateDiscoveredFiles(files).map((file) => ({
+		file,
+		targetPath: buildTargetNotePath(file, outputFolder, namingStrategy),
+	}));
+	const targetGroups = new Map<string, SyncItem[]>();
+	for (const item of items) {
+		const key = canonicalVaultPath(item.targetPath);
+		const group = targetGroups.get(key) || [];
+		group.push(item);
+		targetGroups.set(key, group);
+	}
+
+	for (const group of targetGroups.values()) {
+		if (group.length < 2) continue;
+		for (const item of group) {
+			item.targetPath = buildTargetNotePath(
+				item.file,
+				outputFolder,
+				namingStrategy,
+				pathDisambiguator(item.file)
+			);
+		}
+	}
+
+	const uniqueTargets = new Set<string>();
+	for (const item of items) {
+		const key = canonicalVaultPath(item.targetPath);
+		if (uniqueTargets.has(key)) {
+			throw new Error(`Cannot create a unique note path for ${item.file.fullPath}.`);
+		}
+		uniqueTargets.add(key);
+	}
+	return items;
+}
+
+function getManagedNotes(app: App, outputFolder: string): ManagedNote[] {
+	const folder = normalizePath(outputFolder.trim() || DEFAULT_OUTPUT_FOLDER).replace(/\/+$/, '');
+	const folderPrefix = folder ? `${canonicalVaultPath(folder)}/` : '';
+	const managedNotes: ManagedNote[] = [];
+
+	for (const file of app.vault.getMarkdownFiles()) {
+		if (folderPrefix && !canonicalVaultPath(file.path).startsWith(folderPrefix)) continue;
+
+		const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter;
+		if (
+			!isRecord(frontmatter) ||
+			typeof frontmatter.full_path !== 'string' ||
+			typeof frontmatter.chosen_directory !== 'string' ||
+			typeof frontmatter.blake_hash !== 'string'
+		) {
+			continue;
+		}
+
+		managedNotes.push({
+			file,
+			frontmatter,
+			fullPath: frontmatter.full_path,
+			chosenDirectory: frontmatter.chosen_directory,
+			blakeHash: frontmatter.blake_hash,
+		});
+	}
+	return managedNotes;
+}
+
+function toNoteLink(notePath: string): string {
+	return `[[${notePath.replace(/\.md$/i, '')}]]`;
+}
+
+function getDuplicateNotePaths(items: SyncItem[], item: SyncItem): string[] {
+	return items
+		.filter(
+			other =>
+				other !== item &&
+				other.file.blakeHash === item.file.blakeHash
+		)
+		.map(other => other.targetPath)
+		.sort();
+}
+
+function hasExpectedDuplicateNotes(frontmatter: Record<string, unknown>, expected: string[]): boolean {
+	const current = frontmatter.duplicate_notes;
+	return (
+		Array.isArray(current) &&
+		current.length === expected.length &&
+		current.every((value, index) => value === expected[index])
+	);
+}
+
+async function setManagedNoteState(
+	app: App,
+	file: TFile,
+	status: 'present' | 'missing',
+	duplicateNotes?: string[],
+	changeHistory?: FileChangeHistoryEntry[]
+): Promise<void> {
+	await app.fileManager.processFrontMatter(file, (frontmatter) => {
+		frontmatter.file_status = status;
+		if (duplicateNotes) frontmatter.duplicate_notes = duplicateNotes;
+		if (changeHistory) frontmatter.change_history = changeHistory;
+	});
+}
+
 export interface NoteSyncStats {
 	created: number;
 	updated: number;
 	skipped: number;
+	missing: number;
+}
+
+interface ManagedNote {
+	file: TFile;
+	frontmatter: Record<string, unknown>;
+	fullPath: string;
+	chosenDirectory: string;
+	blakeHash: string;
+}
+
+interface SyncItem {
+	file: DiscoveredFile;
+	targetPath: string;
+	existingNote?: ManagedNote;
 }
 
 /**
- * Syncs discovered files to the vault.
- * Existing notes are updated when tracked file metadata changes, preserving the original
- * discover_date and recording the prior metadata in change_history.
+ * Syncs discovered files to the vault, reconciling unique moves, duplicates, and missing files.
+ * Missing status is applied only to notes whose source directory completed scanning.
  */
 export async function syncDiscoveredFilesToVault(
 	app: App,
-	files: DiscoveredFile[],
+	scanResult: ScanResult,
 	outputFolder: string,
 	namingStrategy: NoteNamingStrategy
 ): Promise<NoteSyncStats> {
-	const stats: NoteSyncStats = { created: 0, updated: 0, skipped: 0 };
+	const stats: NoteSyncStats = { created: 0, updated: 0, skipped: 0, missing: 0 };
+	const items = createSyncItems(scanResult.files, outputFolder, namingStrategy);
+	const managedNotes = getManagedNotes(app, outputFolder);
+	const currentSourcePaths = new Set(items.map((item) => canonicalExternalPath(item.file.fullPath)));
+	const completedRoots = new Set(
+		scanResult.completedDirectories.map((directory) => canonicalExternalPath(directory))
+	);
+	const notesBySourcePath = new Map<string, ManagedNote[]>();
+	const notesByHash = new Map<string, ManagedNote[]>();
+	for (const note of managedNotes) {
+		const sourcePathKey = canonicalExternalPath(note.fullPath);
+		const sourcePathGroup = notesBySourcePath.get(sourcePathKey) || [];
+		sourcePathGroup.push(note);
+		notesBySourcePath.set(sourcePathKey, sourcePathGroup);
 
-	for (const file of files) {
-		const targetPath = buildTargetNotePath(file, outputFolder, namingStrategy);
+		const hashGroup = notesByHash.get(note.blakeHash) || [];
+		hashGroup.push(note);
+		notesByHash.set(note.blakeHash, hashGroup);
+	}
+
+	const assignedNotes = new Set<TFile>();
+	for (const item of items) {
+		const matches = notesBySourcePath.get(canonicalExternalPath(item.file.fullPath)) || [];
+		const exactMatch = matches.find((note) => !assignedNotes.has(note.file));
+		if (exactMatch) {
+			item.existingNote = exactMatch;
+			assignedNotes.add(exactMatch.file);
+		}
+	}
+
+	const itemsByHash = new Map<string, SyncItem[]>();
+	for (const item of items) {
+		const hashGroup = itemsByHash.get(item.file.blakeHash) || [];
+		hashGroup.push(item);
+		itemsByHash.set(item.file.blakeHash, hashGroup);
+	}
+	for (const item of items) {
+		if (item.existingNote) continue;
+		const oldHashMatches = notesByHash.get(item.file.blakeHash) || [];
+		const newHashMatches = itemsByHash.get(item.file.blakeHash) || [];
+		if (oldHashMatches.length !== 1 || newHashMatches.length !== 1) continue;
+
+		const possibleMove = oldHashMatches[0];
+		if (
+			assignedNotes.has(possibleMove.file) ||
+			currentSourcePaths.has(canonicalExternalPath(possibleMove.fullPath)) ||
+			!completedRoots.has(canonicalExternalPath(possibleMove.chosenDirectory))
+		) {
+			continue;
+		}
+		item.existingNote = possibleMove;
+		assignedNotes.add(possibleMove.file);
+	}
+
+	for (const item of items) {
+		const occupied = app.vault.getAbstractFileByPath(item.targetPath);
+		if (!occupied || occupied === item.existingNote?.file) continue;
+
+		item.targetPath = buildTargetNotePath(
+			item.file,
+			outputFolder,
+			namingStrategy,
+			pathDisambiguator(item.file, 64)
+		);
+		const disambiguated = app.vault.getAbstractFileByPath(item.targetPath);
+		if (disambiguated && disambiguated !== item.existingNote?.file) {
+			throw new Error(
+				`Cannot create a unique note path for ${item.file.fullPath}; ${item.targetPath} already exists.`
+			);
+		}
+	}
+
+	for (const item of items) {
+		const { file } = item;
+		const targetPath = item.targetPath;
 		const parentDir = path.posix.dirname(targetPath);
 		if (parentDir && parentDir !== '.') {
 			await ensureFolderExists(app, parentDir);
 		}
 
-		const existing = app.vault.getAbstractFileByPath(targetPath);
-		if (!existing) {
-			const content = renderFileNoteContent(file);
+		const duplicateNotePaths = getDuplicateNotePaths(items, item);
+		const duplicateNotes = duplicateNotePaths.map(toNoteLink);
+		let existingNote = item.existingNote;
+		if (!existingNote) {
+			const existing = app.vault.getAbstractFileByPath(targetPath);
+			if (existing) {
+				if (!(existing instanceof TFile)) {
+					throw new Error(`Cannot create a note for ${file.fullPath}: ${targetPath} is not a file.`);
+				}
+				const frontmatter = app.metadataCache.getFileCache(existing)?.frontmatter;
+				if (
+					isRecord(frontmatter) &&
+					typeof frontmatter.full_path === 'string' &&
+					typeof frontmatter.chosen_directory === 'string' &&
+					typeof frontmatter.blake_hash === 'string'
+				) {
+					existingNote = {
+						file: existing,
+						frontmatter,
+						fullPath: frontmatter.full_path,
+						chosenDirectory: frontmatter.chosen_directory,
+						blakeHash: frontmatter.blake_hash,
+					};
+					assignedNotes.add(existing);
+				}
+			}
+		}
+
+		if (!existingNote) {
+			const content = renderFileNoteContent(file, undefined, [], duplicateNotePaths);
 			await app.vault.create(targetPath, content);
 			stats.created += 1;
 			continue;
 		}
 
-		if (!(existing instanceof TFile)) {
-			stats.skipped += 1;
-			continue;
+		const oldNotePath = existingNote.file.path;
+		if (oldNotePath !== targetPath) {
+			await app.fileManager.renameFile(existingNote.file, targetPath);
 		}
-
-		const cache = app.metadataCache.getFileCache(existing);
-		const existingFrontmatter = cache?.frontmatter;
+		const relocatedNote = app.vault.getAbstractFileByPath(targetPath);
+		const existingFile = relocatedNote instanceof TFile ? relocatedNote : existingNote.file;
+		const existingFrontmatter = existingNote.frontmatter;
 		const existingDiscoverDate =
 			typeof existingFrontmatter?.discover_date === 'string'
 				? existingFrontmatter.discover_date
 				: undefined;
 		const changeHistory = readChangeHistory(existingFrontmatter?.change_history);
-		const tableReasons = readChangeHistoryTableReasons(await app.vault.cachedRead(existing));
+		const tableReasons = readChangeHistoryTableReasons(await app.vault.cachedRead(existingFile));
 		const updatedChangeHistory = applyTableReasons(changeHistory, tableReasons);
 
 		const sameModDate = existingFrontmatter?.modification_date === file.modificationDate;
 		const sameHash = existingFrontmatter?.blake_hash === file.blakeHash;
 		const sameSize = existingFrontmatter?.size_bytes === file.sizeBytes;
-		if (sameModDate && sameHash && sameSize) {
-			if (haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory)) {
-				await app.fileManager.processFrontMatter(existing, (frontmatter) => {
-					frontmatter.change_history = updatedChangeHistory;
-				});
+		const metadataChanged = !(sameModDate && sameHash && sameSize);
+		const sourcePathChanged =
+			canonicalExternalPath(existingNote.fullPath) !== canonicalExternalPath(file.fullPath);
+		const notePathChanged = oldNotePath !== targetPath;
+		const needsContentRefresh = metadataChanged || sourcePathChanged || notePathChanged;
+		if (!needsContentRefresh) {
+			const reasonsChanged = haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory);
+			const statusChanged = existingFrontmatter.file_status !== 'present';
+			const duplicateNotesChanged = !hasExpectedDuplicateNotes(existingFrontmatter, duplicateNotes);
+			if (reasonsChanged || statusChanged || duplicateNotesChanged) {
+				await setManagedNoteState(
+					app,
+					existingFile,
+					'present',
+					duplicateNotes,
+					reasonsChanged ? updatedChangeHistory : undefined
+				);
 				stats.updated += 1;
 				continue;
 			}
@@ -357,16 +623,33 @@ export async function syncDiscoveredFilesToVault(
 			continue;
 		}
 
-		const previousVersion = createFileChangeHistoryEntry(
-			existingFrontmatter,
-			file.discoverDate
+		const historyToRender = metadataChanged
+			? [
+					...updatedChangeHistory,
+					createFileChangeHistoryEntry(existingFrontmatter, file.discoverDate),
+				]
+			: updatedChangeHistory;
+		const content = renderFileNoteContent(
+			file,
+			existingDiscoverDate,
+			historyToRender,
+			duplicateNotePaths
 		);
-		const content = renderFileNoteContent(file, existingDiscoverDate, [
-			...updatedChangeHistory,
-			previousVersion,
-		]);
-		await app.vault.modify(existing, content);
+		await app.vault.modify(existingFile, content);
 		stats.updated += 1;
+	}
+
+	for (const note of managedNotes) {
+		if (
+			currentSourcePaths.has(canonicalExternalPath(note.fullPath)) ||
+			assignedNotes.has(note.file) ||
+			!completedRoots.has(canonicalExternalPath(note.chosenDirectory)) ||
+			note.frontmatter.file_status === 'missing'
+		) {
+			continue;
+		}
+		await setManagedNoteState(app, note.file, 'missing');
+		stats.missing += 1;
 	}
 
 	return stats;

@@ -24,6 +24,7 @@ export interface ScanOptions {
 export interface ScanResult {
 	files: DiscoveredFile[];
 	errors: Array<{ path: string; error: string }>;
+	completedDirectories: string[];
 }
 
 function shouldIgnore(name: string, ignorePatterns: string[], includeHidden: boolean): boolean {
@@ -62,11 +63,13 @@ export async function discoverFilesInDirectories(
 ): Promise<ScanResult> {
 	const files: DiscoveredFile[] = [];
 	const errors: Array<{ path: string; error: string }> = [];
+	const completedDirectories: string[] = [];
 
 	for (const rawDir of directories) {
 		const chosenDir = rawDir.trim();
 		if (!chosenDir) continue;
 
+		const errorCountBeforeScan = errors.length;
 		const resolvedRoot = path.resolve(chosenDir);
 		try {
 			const rootStat = await fs.promises.stat(resolvedRoot);
@@ -144,7 +147,11 @@ export async function discoverFilesInDirectories(
 				}
 			}
 		}
+
+		if (errors.length === errorCountBeforeScan) {
+			completedDirectories.push(resolvedRoot);
+		}
 	}
 
-	return { files, errors };
+	return { files, errors, completedDirectories };
 }
