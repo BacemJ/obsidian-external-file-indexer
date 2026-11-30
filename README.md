@@ -4,7 +4,7 @@ An Obsidian Desktop plugin that scans chosen external directories on your local 
 
 Discovery updates notes when tracked file metadata changes, while preserving the original `discover_date`. A uniquely matching BLAKE3 hash can identify a moved file within the configured directories; its existing note and change history are retained. Files with identical hashes remain separate notes and link to each other.
 
-Notes for files no longer found are retained and marked missing only when their configured source directory was scanned without errors. A later discovery clears the missing status if the file reappears.
+Notes for files no longer found are retained and marked missing only when their configured source directory was scanned without errors. A confirmed deletion and a later reappearance each add one labeled event to `change_history`; repeated scans do not add duplicate events.
 
 ## Generated Note Fields
 
@@ -21,12 +21,14 @@ Each generated note includes YAML frontmatter and a summary table with:
 | `filetype` | File extension without leading dot (`none` if extensionless) |
 | `size_bytes` | File size in bytes |
 | `blake_hash` | Hexadecimal BLAKE3 (256-bit) hash |
-| `change_history` | Previous file metadata, including the editable change reason |
+| `change_history` | Previous metadata, editable reasons, and `modified`, `deleted`, or `reappeared` event type |
 | `file_status` | `present` or `missing`, based on the latest complete scan |
 | `duplicate_notes` | Links to other indexed files with the same BLAKE3 hash |
 
 Reasons entered in the generated **Change history** table are copied to the
 matching `change_history` frontmatter entry the next time discovery runs.
+If a file's metadata changes while it is missing, its reappearance event records
+the last indexed metadata without adding a duplicate metadata-change entry.
 
 ## Build & Installation
 

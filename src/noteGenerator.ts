@@ -20,6 +20,8 @@ const OBSIDIAN_EMBED_FILETYPES = new Set([
 ]);
 
 const CHANGE_HISTORY_TABLE_HEADER =
+	'| Change detected at | Previous hash | Previous size (bytes) | Previous modification date | Previous discovery date | Previous creation date | Event | Reason |';
+const LEGACY_CHANGE_HISTORY_TABLE_HEADER =
 	'| Change detected at | Previous hash | Previous size (bytes) | Previous modification date | Previous discovery date | Previous creation date | Reason |';
 
 export interface FileChangeHistoryEntry {
@@ -30,6 +32,7 @@ export interface FileChangeHistoryEntry {
 	create_date: string;
 	change_discovered_at: string;
 	reason: string;
+	change_type?: 'modified' | 'deleted' | 'reappeared';
 }
 
 export function isSupportedObsidianEmbedFiletype(filetype: string): boolean {
@@ -65,7 +68,11 @@ function readChangeHistory(value: unknown): FileChangeHistoryEntry[] {
 			typeof entry.discover_date !== 'string' ||
 			typeof entry.create_date !== 'string' ||
 			typeof entry.change_discovered_at !== 'string' ||
-			typeof entry.reason !== 'string'
+			typeof entry.reason !== 'string' ||
+			(entry.change_type !== undefined &&
+				entry.change_type !== 'modified' &&
+				entry.change_type !== 'deleted' &&
+				entry.change_type !== 'reappeared')
 		) {
 			throw new Error(`Cannot preserve file change history: entry ${index + 1} is invalid.`);
 		}
@@ -78,13 +85,15 @@ function readChangeHistory(value: unknown): FileChangeHistoryEntry[] {
 			create_date: entry.create_date,
 			change_discovered_at: entry.change_discovered_at,
 			reason: entry.reason,
+			...(entry.change_type === undefined ? {} : { change_type: entry.change_type }),
 		};
 	});
 }
 
 function createFileChangeHistoryEntry(
 	frontmatter: Record<string, unknown> | undefined,
-	changeDiscoveredAt: string
+	changeDiscoveredAt: string,
+	changeType: FileChangeHistoryEntry['change_type'] = 'modified'
 ): FileChangeHistoryEntry {
 	if (
 		!frontmatter ||
@@ -105,6 +114,7 @@ function createFileChangeHistoryEntry(
 		create_date: frontmatter.create_date,
 		change_discovered_at: changeDiscoveredAt,
 		reason: '',
+		change_type: changeType,
 	};
 }
 
@@ -120,6 +130,9 @@ function renderChangeHistoryFrontmatter(history: FileChangeHistoryEntry[]): stri
 			`    discover_date: ${escapeYamlString(entry.discover_date)}`,
 			`    create_date: ${escapeYamlString(entry.create_date)}`,
 			`    change_discovered_at: ${escapeYamlString(entry.change_discovered_at)}`,
+			...(entry.change_type
+				? [`    change_type: ${escapeYamlString(entry.change_type)}`]
+				: []),
 			`    reason: ${escapeYamlString(entry.reason)}`
 		);
 	}
@@ -142,12 +155,32 @@ function renderChangeHistoryTable(history: FileChangeHistoryEntry[]): string[] {
 		'## Change history',
 		'',
 		CHANGE_HISTORY_TABLE_HEADER,
-		'| :--- | :--- | ---: | :--- | :--- | :--- | :--- |',
+		'| :--- | :--- | ---: | :--- | :--- | :--- | :--- | :--- |',
 		...history.map(
 			(entry) =>
-				`| ${escapeMarkdownTableCell(entry.change_discovered_at)} | ${escapeMarkdownTableCell(entry.blake_hash)} | ${entry.size_bytes} | ${escapeMarkdownTableCell(entry.modification_date)} | ${escapeMarkdownTableCell(entry.discover_date)} | ${escapeMarkdownTableCell(entry.create_date)} | ${escapeMarkdownTableCell(entry.reason)} |`
+				`| ${escapeMarkdownTableCell(entry.change_discovered_at)} | ${escapeMarkdownTableCell(entry.blake_hash)} | ${entry.size_bytes} | ${escapeMarkdownTableCell(entry.modification_date)} | ${escapeMarkdownTableCell(entry.discover_date)} | ${escapeMarkdownTableCell(entry.create_date)} | ${entry.change_type || 'modified'} | ${escapeMarkdownTableCell(entry.reason)} |`
 		),
 	];
+}
+
+function replaceChangeHistorySection(content: string, history: FileChangeHistoryEntry[]): string {
+	const lines = content.split(/\r\n|\r|\n/);
+	const sectionStart = lines.findIndex((line) => line === '## Change history');
+	const sectionEnd = lines.findIndex(
+		(line, index) => index > sectionStart && /^#{1,6}\s/.test(line)
+	);
+	const replacement = renderChangeHistoryTable(history);
+	const newline = content.includes('\r\n') ? '\r\n' : '\n';
+
+	if (sectionStart < 0) {
+		return `${content.replace(/[\r\n]+$/, '')}${newline}${newline}${replacement.join(newline)}${newline}`;
+	}
+
+	return [
+		...lines.slice(0, sectionStart),
+		...replacement,
+		...lines.slice(sectionEnd < 0 ? lines.length : sectionEnd),
+	].join(newline);
 }
 
 function splitMarkdownTableRow(line: string): string[] {
@@ -176,17 +209,22 @@ function splitMarkdownTableRow(line: string): string[] {
 
 function readChangeHistoryTableReasons(content: string): string[] | undefined {
 	const lines = content.split(/\r\n|\r|\n/);
-	const headerIndex = lines.indexOf(CHANGE_HISTORY_TABLE_HEADER);
+	const headerIndex = lines.findIndex(
+		(line) =>
+			line === CHANGE_HISTORY_TABLE_HEADER || line === LEGACY_CHANGE_HISTORY_TABLE_HEADER
+	);
 	if (headerIndex < 0 || !lines[headerIndex + 1]?.startsWith('|')) return undefined;
+	const reasonColumn =
+		lines[headerIndex] === LEGACY_CHANGE_HISTORY_TABLE_HEADER ? 6 : 7;
 
 	const reasons: string[] = [];
 	for (const line of lines.slice(headerIndex + 2)) {
 		if (!line.startsWith('|')) break;
 
 		const cells = splitMarkdownTableRow(line);
-		if (cells.length !== 7) return undefined;
+		if (cells.length !== reasonColumn + 1) return undefined;
 
-		reasons.push(cells[6].replace(/\\([\\|])/g, '$1').replace(/<br>/g, '\n'));
+		reasons.push(cells[reasonColumn].replace(/\\([\\|])/g, '$1').replace(/<br>/g, '\n'));
 	}
 	return reasons;
 }
@@ -600,10 +638,12 @@ export async function syncDiscoveredFilesToVault(
 		const sameHash = existingFrontmatter?.blake_hash === file.blakeHash;
 		const sameSize = existingFrontmatter?.size_bytes === file.sizeBytes;
 		const metadataChanged = !(sameModDate && sameHash && sameSize);
+		const isReappearing = existingFrontmatter.file_status === 'missing';
 		const sourcePathChanged =
 			canonicalExternalPath(existingNote.fullPath) !== canonicalExternalPath(file.fullPath);
 		const notePathChanged = oldNotePath !== targetPath;
-		const needsContentRefresh = metadataChanged || sourcePathChanged || notePathChanged;
+		const needsContentRefresh =
+			metadataChanged || isReappearing || sourcePathChanged || notePathChanged;
 		if (!needsContentRefresh) {
 			const reasonsChanged = haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory);
 			const statusChanged = existingFrontmatter.file_status !== 'present';
@@ -623,12 +663,22 @@ export async function syncDiscoveredFilesToVault(
 			continue;
 		}
 
-		const historyToRender = metadataChanged
-			? [
-					...updatedChangeHistory,
-					createFileChangeHistoryEntry(existingFrontmatter, file.discoverDate),
-				]
-			: updatedChangeHistory;
+		let historyToRender = updatedChangeHistory;
+		if (isReappearing) {
+			historyToRender = [
+				...updatedChangeHistory,
+				createFileChangeHistoryEntry(
+					existingFrontmatter,
+					file.discoverDate,
+					'reappeared'
+				),
+			];
+		} else if (metadataChanged) {
+			historyToRender = [
+				...updatedChangeHistory,
+				createFileChangeHistoryEntry(existingFrontmatter, file.discoverDate),
+			];
+		}
 		const content = renderFileNoteContent(
 			file,
 			existingDiscoverDate,
@@ -648,7 +698,23 @@ export async function syncDiscoveredFilesToVault(
 		) {
 			continue;
 		}
-		await setManagedNoteState(app, note.file, 'missing');
+		const changeHistory = readChangeHistory(note.frontmatter.change_history);
+		const content = await app.vault.cachedRead(note.file);
+		const tableReasons = readChangeHistoryTableReasons(content);
+		const updatedChangeHistory = applyTableReasons(changeHistory, tableReasons);
+		const deletedHistory = [
+			...updatedChangeHistory,
+			createFileChangeHistoryEntry(
+				note.frontmatter,
+				new Date().toISOString(),
+				'deleted'
+			),
+		];
+		await app.vault.modify(
+			note.file,
+			replaceChangeHistorySection(content, deletedHistory)
+		);
+		await setManagedNoteState(app, note.file, 'missing', undefined, deletedHistory);
 		stats.missing += 1;
 	}
 
