@@ -429,6 +429,7 @@ var OBSIDIAN_EMBED_FILETYPES = /* @__PURE__ */ new Set([
   "svg",
   "webp"
 ]);
+var CHANGE_HISTORY_TABLE_HEADER = "| Change detected at | Previous hash | Previous size (bytes) | Previous modification date | Previous discovery date | Previous creation date | Reason |";
 function isSupportedObsidianEmbedFiletype(filetype) {
   return OBSIDIAN_EMBED_FILETYPES.has(filetype.trim().toLowerCase());
 }
@@ -503,12 +504,52 @@ function renderChangeHistoryTable(history) {
   return [
     "## Change history",
     "",
-    "| Change detected at | Previous hash | Previous size (bytes) | Previous modification date | Previous discovery date | Previous creation date | Reason |",
+    CHANGE_HISTORY_TABLE_HEADER,
     "| :--- | :--- | ---: | :--- | :--- | :--- | :--- |",
     ...history.map(
       (entry) => `| ${escapeMarkdownTableCell(entry.change_discovered_at)} | ${escapeMarkdownTableCell(entry.blake_hash)} | ${entry.size_bytes} | ${escapeMarkdownTableCell(entry.modification_date)} | ${escapeMarkdownTableCell(entry.discover_date)} | ${escapeMarkdownTableCell(entry.create_date)} | ${escapeMarkdownTableCell(entry.reason)} |`
     )
   ];
+}
+function splitMarkdownTableRow(line) {
+  const cells = [];
+  let cell = "";
+  let escaped = false;
+  for (const character of line.trim().slice(1, -1)) {
+    if (character === "|" && !escaped) {
+      cells.push(cell.trim());
+      cell = "";
+    } else {
+      cell += character;
+    }
+    if (character === "\\") {
+      escaped = !escaped;
+    } else {
+      escaped = false;
+    }
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+function readChangeHistoryTableReasons(content) {
+  const lines = content.split(/\r\n|\r|\n/);
+  const headerIndex = lines.indexOf(CHANGE_HISTORY_TABLE_HEADER);
+  if (headerIndex < 0 || !lines[headerIndex + 1]?.startsWith("|")) return void 0;
+  const reasons = [];
+  for (const line of lines.slice(headerIndex + 2)) {
+    if (!line.startsWith("|")) break;
+    const cells = splitMarkdownTableRow(line);
+    if (cells.length !== 7) return void 0;
+    reasons.push(cells[6].replace(/\\([\\|])/g, "$1").replace(/<br>/g, "\n"));
+  }
+  return reasons;
+}
+function applyTableReasons(history, tableReasons) {
+  if (!tableReasons || tableReasons.length !== history.length) return history;
+  return history.map((entry, index) => ({ ...entry, reason: tableReasons[index] }));
+}
+function haveChangeHistoryReasonsChanged(before, after) {
+  return before.some((entry, index) => entry.reason !== after[index]?.reason);
 }
 function sanitizeSegment(segment) {
   return segment.replace(/[\\/:*?"<>|]/g, "_").trim() || "_";
@@ -601,10 +642,19 @@ async function syncDiscoveredFilesToVault(app, files, outputFolder, namingStrate
     const existingFrontmatter = cache?.frontmatter;
     const existingDiscoverDate = typeof existingFrontmatter?.discover_date === "string" ? existingFrontmatter.discover_date : void 0;
     const changeHistory = readChangeHistory(existingFrontmatter?.change_history);
+    const tableReasons = readChangeHistoryTableReasons(await app.vault.cachedRead(existing));
+    const updatedChangeHistory = applyTableReasons(changeHistory, tableReasons);
     const sameModDate = existingFrontmatter?.modification_date === file.modificationDate;
     const sameHash = existingFrontmatter?.blake_hash === file.blakeHash;
     const sameSize = existingFrontmatter?.size_bytes === file.sizeBytes;
     if (sameModDate && sameHash && sameSize) {
+      if (haveChangeHistoryReasonsChanged(changeHistory, updatedChangeHistory)) {
+        await app.fileManager.processFrontMatter(existing, (frontmatter) => {
+          frontmatter.change_history = updatedChangeHistory;
+        });
+        stats.updated += 1;
+        continue;
+      }
       stats.skipped += 1;
       continue;
     }
@@ -613,7 +663,7 @@ async function syncDiscoveredFilesToVault(app, files, outputFolder, namingStrate
       file.discoverDate
     );
     const content = renderFileNoteContent(file, existingDiscoverDate, [
-      ...changeHistory,
+      ...updatedChangeHistory,
       previousVersion
     ]);
     await app.vault.modify(existing, content);

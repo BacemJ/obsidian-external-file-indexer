@@ -19,6 +19,10 @@ Each generated note includes YAML frontmatter and a summary table with:
 | `filetype` | File extension without leading dot (`none` if extensionless) |
 | `size_bytes` | File size in bytes |
 | `blake_hash` | Hexadecimal BLAKE3 (256-bit) hash |
+| `change_history` | Previous file metadata, including the editable change reason |
+
+Reasons entered in the generated **Change history** table are copied to the
+matching `change_history` frontmatter entry the next time discovery runs.
 
 ## Build & Installation
 
